@@ -333,7 +333,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="11dp"
-                android:text="이 경로 주변 (10m 이내)"
+                android:text="이 경로 주변 (50m 이내)"
                 android:textColor="@color/text_weak"
                 android:textSize="11sp" />
 

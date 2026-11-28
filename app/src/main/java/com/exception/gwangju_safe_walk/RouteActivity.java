@@ -625,7 +625,7 @@ public class RouteActivity extends AppCompatActivity implements OnMapReadyCallba
                                 new AlertDialog.Builder(RouteActivity.this)
                                         .setTitle("경로를 만들 수 없습니다")
                                         .setMessage(msg
-                                                + "\n\n현재 도로망은 조선대 주변 2km 입니다.")
+                                                + "\n\n현재 도로망은 광주 시내 범위입니다.")
                                         .setPositiveButton("닫기", null)
                                         .show();
                             } else {
@@ -854,7 +854,7 @@ public class RouteActivity extends AppCompatActivity implements OnMapReadyCallba
             if (r.overlay == null) continue;
             boolean on = (i == selected);
             r.overlay.setColor(on ? r.color : fade(r.color));
-            r.overlay.setWidth(dp(on ? 7 : 3));
+            r.overlay.setWidth(dp(on ? 7 : 5));
             r.overlay.setZIndex(on ? 100 : 0);
         }
 
@@ -862,8 +862,10 @@ public class RouteActivity extends AppCompatActivity implements OnMapReadyCallba
         updateDetail();
     }
 
+    // 고르지 않은 경로는 연하게 깔아 둔다. 너무 연하면 겹치는 구간에서
+    // 끊긴 것처럼 보여서, 선이 이어져 보일 만큼만 흐리게 한다
     private static int fade(int color) {
-        return Color.argb(80, Color.red(color), Color.green(color), Color.blue(color));
+        return Color.argb(150, Color.red(color), Color.green(color), Color.blue(color));
     }
 
     private void updateDetail() {
