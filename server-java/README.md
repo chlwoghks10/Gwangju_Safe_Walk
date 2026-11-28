@@ -24,7 +24,8 @@
 ```
 
 `RouteServer` 는 외부에 공개하지 않고 루프백에만 바인딩합니다.
-`RouteServer` 가 떠 있지 않으면 최단 경로만 실패하고, 안심 A·B 는 내장 다익스트라로 계산되므로 그대로 동작합니다.
+경로 3종 모두 `RouteServer` 를 거쳐 Tmap 보행자 경로로 그립니다. 세 경로를 같은 도로망 위에서 재야 거리 비교가 성립하기 때문입니다.
+`RouteServer` 가 떠 있지 않으면 세 경로 모두 내장 다익스트라로 계산됩니다. 안내는 그대로 동작하지만 실제 보행로와 차이가 생길 수 있습니다.
 
 ### 소스
 
@@ -32,10 +33,10 @@
 |---|---|
 | `Server.java` | HTTP 엔드포인트, 세션 관리, 장소 검색 |
 | `RouteServer.java` | Tmap 중계 (팀장 작성, 원본 유지) |
-| `SafeRoute.java` | 경로 3종 산출과 비용 함수 |
-| `Dijkstra.java` | 최단 경로 탐색 |
+| `SafeRoute.java` | 안심 B 의 경유지 탐색과 비용 함수 |
+| `Dijkstra.java` | 그래프 최단 경로 탐색 |
 | `RoadGraph.java` | CSV 로 만든 보행 도로망 |
-| `Facilities.java` | 경로 주변 시설 조회 (격자 색인) |
+| `Facilities.java` | 경로 반경 50m 시설 조회 (격자 색인, 설치 지점 단위) |
 | `TurnGuide.java` | 회전 지점 추출과 안내 문구 |
 | `AnomalyDetector.java` | 이상 상황 판정 (팀장 작성) |
 | `Json.java` `LatLng.java` | 보조 |
@@ -86,6 +87,7 @@ java -cp out:lib/gson-2.11.0.jar Server 8000 ../server/data
 
 ```
 [graph] 노드 53,122 / 간선 143,704
+[graph] 안심 가중치 beta 0.70 — 우회 상한 3.1배
 [facilities] 시설 23,133지점
 [saferoute] 경로 제공자 1순위: http://127.0.0.1:3000/api/route
 [server] http://0.0.0.0:8000 에서 대기 중

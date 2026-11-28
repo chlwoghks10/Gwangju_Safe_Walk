@@ -13,7 +13,8 @@ import java.util.Set;
 
 public class Facilities {
     // 경로선에서 이만큼 안에 있는 시설만 센다. 세 경로 모두 같은 기준
-    public static final double MATCH_RADIUS = 10.0;
+    // safe_cost 를 만들 때 쓴 반경과 같은 값이어야 화면 숫자와 경로 선택 기준이 맞는다
+    public static final double MATCH_RADIUS = 50.0;
 
     private static final double LAT0  = 35.14;
     private static final double LON0  = 126.927;

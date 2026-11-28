@@ -38,9 +38,9 @@ public final class SafeRoute {
         public double step = 20;            // 경로 보간 간격(m)
         public double sRef = 2.5;           // 안전도 정규화 기준
         public double weakThreshold = 0.3;  // 이 값 미만이면 취약 노드
-        public double alpha = 1.0;          // 안전 가중치 (0이면 최단 거리만)
+        public double alpha = 2.0;          // 안전 가중치. 1.0 이면 거리 패널티가 커서 경유 후보가 거의 안 뽑힌다
         public double maxDetour = 1.35;     // 최단 대비 허용 우회율
-        public double corridor = 300;       // 경유지 후보 탐색 폭(m)
+        public double corridor = 500;       // 경유지 후보 탐색 폭(m). 300 이면 안전한 길이 후보에 안 들어온다
         public int numVia = 4;              // 경유지 후보 개수
         public double minGap = 250;         // 경유지 후보 간 최소 간격(m)
         public double hitOffset = 60;       // "경로 위 시설"로 볼 수직거리(m)

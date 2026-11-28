@@ -50,12 +50,42 @@ public class Server {
     private static final int SEARCH_RADIUS = 20000;
 
     private static RoadGraph graph;
+
+    // 안심 A 가 얼마나 돌아갈 의향이 있는지 정한다.
+    // 원본 safe_cost 는 시설 없는 길에 길이의 4배를 물린다. 그러면 다익스트라는
+    // 어두운 길 100m 를 피하려고 400m 를 돌아간다. 사람은 그렇게 걷지 않는다.
+    // 배수를 1 + (원래배수 - 1) * beta 로 눌러서 우회 상한을 낮춘다.
+    // beta 1.0 이면 예전과 완전히 같다.
+    private static final double SAFE_BETA = 0.7;
+    private static double[] safeW;
+
+    // 원본 데이터는 그대로 두고 가중치만 다시 만든다
+    private static double[] buildSafeW(double beta) {
+        // 음수가 들어오면 비용이 음수가 되어 다익스트라가 깨진다
+        if (beta < 0) beta = 0;
+        if (beta > 1) beta = 1;
+        double[] w = new double[graph.safeCost.length];
+        for (int i = 0; i < w.length; i++) {
+            double len = graph.length[i];
+            if (len <= 0) {
+                w[i] = graph.safeCost[i];
+                continue;
+            }
+            double r = graph.safeCost[i] / len;
+            w[i] = len * (1 + (r - 1) * beta);
+        }
+        return w;
+    }
     private static Facilities facilities;
     private static SafeRoute.Index safeIdx;
     private static final HttpClient HTTP = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(2)).build();
 
     private static final SafeRoute.Options SAFE_OPT = new SafeRoute.Options();
+    // 안심 A 를 Tmap 으로 따라 그릴 때 넘길 경유지 간격과 최대 개수
+    // RouteServer 의 MAX_VIA 가 5 다 (Tmap passList 제한). 넘기면 400 이 돌아온다.
+    private static final double SAFE_VIA_STEP_M = 250.0;
+    private static final int SAFE_VIA_MAX = 5;
 
     private record Guide(double lat, double lon, String text) {}
 
@@ -104,6 +134,10 @@ public class Server {
         }
         System.out.printf("[graph] 노드 %,d / 간선 %,d  (%.0fms)%n",
                 graph.nodeCount, graph.arcCount, (System.nanoTime() - t0) / 1e6);
+
+        safeW = buildSafeW(SAFE_BETA);
+        System.out.printf("[graph] 안심 가중치 beta %.2f — 우회 상한 %.1f배%n",
+                SAFE_BETA, 1 + 3 * SAFE_BETA);
 
         facilities = new Facilities(dataDir);
 
@@ -433,9 +467,22 @@ public class Server {
         RoadGraph.Snap ss = graph.snapToRoad(sLat, sLon);
         RoadGraph.Snap st = graph.snapToRoad(eLat, eLon);
         if (ss == null || st == null) throw new Exception("도로망이 비어 있습니다");
-        if (ss.distM > MAX_SNAP_METERS) throw new Exception("도로망 범위 밖입니다");
+        if (ss.distM > MAX_SNAP_METERS || st.distM > MAX_SNAP_METERS) {
+            throw new Exception("도로망 범위 밖입니다");
+        }
         if (ss.arc == st.arc && Math.abs(ss.frac - st.frac) * graph.length[ss.arc] < 5) {
             throw new Exception("출발지와 도착지가 너무 가깝습니다");
+        }
+
+        // 최단은 /route 와 같이 Tmap 을 쓴다. 실패하면 아래에서 도로망으로 대신한다
+        if ("shortest".equals(kind)) {
+            try {
+                List<LatLng> c = viaProxy(List.of(new LatLng(ss.lat, ss.lon),
+                                                  new LatLng(st.lat, st.lon)));
+                return new Built(c, SafeRoute.pathLength(c), PROXY_GUIDES.get().get(c));
+            } catch (Exception e) {
+                System.out.println("[track] 최단 Tmap 실패, 도로망으로 대신함: " + e.getMessage());
+            }
         }
 
         if ("safest2".equals(kind)) {
@@ -456,7 +503,7 @@ public class Server {
             }
         }
 
-        double[] w = "shortest".equals(kind) ? graph.length : graph.safeCost;
+        double[] w = "shortest".equals(kind) ? graph.length : safeW;
         Dijkstra.Result d = Dijkstra.shortestPath(graph, ss, st, w);
         if (d == null) throw new Exception("두 지점이 도로망에서 이어지지 않습니다");
         return new Built(toCoords(graph.routeCoords(d)), d.lengthM, null);
@@ -596,7 +643,10 @@ public class Server {
         }
 
         Dijkstra.Result shortest = Dijkstra.shortestPath(graph, ss, st, graph.length);
-        Dijkstra.Result safest   = Dijkstra.shortestPath(graph, ss, st, graph.safeCost);
+        // beta 를 붙여 보내면 그 요청만 다른 우회 상한으로 계산한다. 값을 고를 때 쓴다
+        Double qBeta = num(q.get("beta"));
+        double[] sw = qBeta == null ? safeW : buildSafeW(qBeta);
+        Dijkstra.Result safest   = Dijkstra.shortestPath(graph, ss, st, sw);
         if (shortest == null || safest == null) {
             error(ex, 404, "두 지점이 도로망에서 이어지지 않습니다");
             return;
@@ -605,6 +655,24 @@ public class Server {
         PROXY_GUIDES.get().clear();
 
         LatLng origin = new LatLng(sLat, sLon), dest = new LatLng(eLat, eLon);
+
+        // 세 경로가 같은 지점에서 출발해 같은 지점에 닿아야 길이와 시설 수를 비교할 수 있다.
+        // 그래서 경로를 만들 때는 도로망에 붙인 좌표를 쓴다.
+        LatLng originOn = new LatLng(ss.lat, ss.lon), destOn = new LatLng(st.lat, st.lon);
+
+        // 최단은 Tmap 보행자 경로를 쓴다. 실제로 걸을 수 있는 길이 나오기 때문이다.
+        // Tmap 이 안 되면 우리 도로망의 최단 경로로 대신한다.
+        List<LatLng> coordsShort = null;
+        List<Guide> guidesShort = null;
+        String sourceShort = "graph";
+        try {
+            coordsShort = viaProxy(List.of(originOn, destOn));
+            guidesShort = PROXY_GUIDES.get().get(coordsShort);
+            sourceShort = "tmap";
+        } catch (Exception e) {
+            System.out.println("[shortest:tmap] 실패, 도로망으로 대신함: " + e.getMessage());
+            coordsShort = null;
+        }
         List<LatLng> coords2 = null;
         List<Guide> guides2 = null;
         double length2 = 0;
@@ -621,7 +689,7 @@ public class Server {
             };
             try {
                 SafeRoute.PlanResult plan =
-                        SafeRoute.planSafeRoute(origin, dest, safeIdx, provider, SAFE_OPT);
+                        SafeRoute.planSafeRoute(originOn, destOn, safeIdx, provider, SAFE_OPT);
                 for (SafeRoute.RouteResult r : plan.all()) {
                     SafeRoute.Score s = r.score();
                     System.out.printf("[saferoute:%s] %-12s %5.0fm  평균안전도 %.2f  취약 %.2f  total %6.0f%s%n",
@@ -639,25 +707,61 @@ public class Server {
             }
         }
 
-        boolean same = shortest.sameRoute(safest);
+        List<LatLng> cShort;
+        if (coordsShort != null) {
+            cShort = coordsShort;
+        } else {
+            cShort = toCoords(graph.routeCoords(shortest));
+            guidesShort = null;
+        }
 
-        List<LatLng> cShort = toCoords(graph.routeCoords(shortest));
-        List<LatLng> cSafe  = toCoords(graph.routeCoords(safest));
+        // 안심 A 도 Tmap 위를 따라가게 한다. 어디로 갈지는 우리 도로망의 safe_cost 가 정하고,
+        // 실제로 걷는 길은 Tmap 이 그린다. 그래야 최단과 같은 잣대가 되어
+        // "안심이 최단보다 짧다" 같은 결과가 나오지 않는다.
+        List<LatLng> cSafeGraph = toCoords(graph.routeCoords(safest));
+        List<LatLng> cSafe = cSafeGraph;
+        List<Guide> guidesSafe = null;
+        String sourceSafe = "graph";
+        if ("tmap".equals(sourceShort)) {
+            try {
+                List<LatLng> wps = sampleWaypoints(cSafeGraph, SAFE_VIA_STEP_M, SAFE_VIA_MAX);
+                List<LatLng> c = viaProxy(wps);
+                cSafe = c;
+                guidesSafe = PROXY_GUIDES.get().get(c);
+                sourceSafe = "tmap";
+            } catch (Exception e) {
+                System.out.println("[safest:tmap] 실패, 도로망으로 대신함: " + e.getMessage());
+            }
+        }
+
+        // 세 경로를 모두 같은 방식(그려지는 선의 길이)으로 잰다
+        double lenShort = SafeRoute.pathLength(cShort);
+        double lenSafe  = SafeRoute.pathLength(cSafe);
+        if (coords2 != null) length2 = SafeRoute.pathLength(coords2);
+
+        System.out.printf("[route] 최단 %.0fm(%s)  안심A %.0fm(%s)  안심B %.0fm(%s)%s%n",
+                lenShort, sourceShort, lenSafe, sourceSafe, length2,
+                source2 == null ? "none" : source2,
+                lenSafe < lenShort ? "   ※ 안심A 가 최단보다 짧음" : "");
+
+        // 최단이 Tmap 에서 왔으면 도로망이 달라 간선끼리 비교할 수 없다
+        boolean same = "graph".equals(sourceShort) && "graph".equals(sourceSafe)
+                && shortest.sameRoute(safest);
 
         StringBuilder b = new StringBuilder(1 << 16);
         b.append("{\"shortest\":");
-        appendRoute(b, cShort, shortest.lengthM, withFacilities, true, null,
+        appendRoute(b, cShort, lenShort, withFacilities, true, guidesShort,
                 putNav("shortest", cShort, dest));
         b.append(",\"safest\":");
-        appendRoute(b, cSafe, safest.lengthM, withFacilities, true, null,
+        appendRoute(b, cSafe, lenSafe, withFacilities, true, guidesSafe,
                 putNav("safest", cSafe, dest));
         b.append(",\"safest2\":");
         if (coords2 == null) {
-            appendRoute(b, cSafe, safest.lengthM, withFacilities, true, null,
+            appendRoute(b, cSafe, lenSafe, withFacilities, true, guidesSafe,
                     putNav("safest", cSafe, dest));
             source2 = "none";
             label2  = "안심 A 와 동일 (경로를 받지 못함)";
-            length2 = safest.lengthM;
+            length2 = lenSafe;
         } else {
             appendRoute(b, coords2, length2, withFacilities, true, guides2,
                     putNav("safest2", coords2, dest));
@@ -670,13 +774,45 @@ public class Server {
                 .append(Json.num(st.lat, 6)).append(',').append(Json.num(st.lon, 6))
                 .append("],\"start_off_m\":").append(Json.num(ss.distM, 1))
                 .append(",\"end_off_m\":").append(Json.num(st.distM, 1)).append('}');
+        b.append(",\"shortest_source\":").append(Json.quote(sourceShort));
         b.append(",\"safest2_source\":").append(Json.quote(source2));
         b.append(",\"safest2_label\":").append(Json.quote(label2));
-        b.append(",\"extra_m\":").append(Json.num(safest.lengthM - shortest.lengthM, 1));
-        b.append(",\"extra2_m\":").append(Json.num(length2 - shortest.lengthM, 1));
+        // 최단이 Tmap 이면 안심과 도로망이 달라 이 차이가 음수로 나올 수 있다
+        b.append(",\"safest_source\":").append(Json.quote(sourceSafe));
+        b.append(",\"safe_beta\":").append(Json.num(qBeta == null ? SAFE_BETA : qBeta, 2));
+        b.append(",\"extra_m\":").append(Json.num(lenSafe - lenShort, 1));
+        b.append(",\"extra2_m\":").append(Json.num(length2 - lenShort, 1));
         b.append(",\"elapsed_ms\":").append(Json.num((System.nanoTime() - t0) / 1e6, 1));
         b.append('}');
         send(ex, 200, b.toString());
+    }
+
+    // 우리 도로망이 고른 길을 Tmap 이 따라오게 할 경유지를 뽑는다.
+    // 경로 전체에 고르게 나눠야 한다. 앞에서부터 간격으로 찍으면 개수 제한에 걸렸을 때
+    // 뒷부분이 경유지 없이 남아 회랑을 벗어난다.
+    private static List<LatLng> sampleWaypoints(List<LatLng> path, double stepM, int maxVia) {
+        List<LatLng> out = new ArrayList<>();
+        if (path.size() < 2) return new ArrayList<>(path);
+
+        double[] cum = new double[path.size()];
+        for (int i = 1; i < path.size(); i++) {
+            cum[i] = cum[i - 1] + SafeRoute.haversine(path.get(i - 1), path.get(i));
+        }
+        double total = cum[path.size() - 1];
+        int n = (int) Math.floor(total / stepM);
+        if (n > maxVia) n = maxVia;
+        if (n < 0) n = 0;
+
+        out.add(path.get(0));
+        for (int k = 1; k <= n; k++) {
+            double want = total * k / (n + 1);
+            int i = 1;
+            while (i < path.size() - 1 && cum[i] < want) i++;
+            LatLng p = path.get(i);
+            if (!p.equals(out.get(out.size() - 1))) out.add(p);
+        }
+        out.add(path.get(path.size() - 1));
+        return out;
     }
 
     private static List<LatLng> toCoords(List<double[]> raw) {
@@ -765,12 +901,11 @@ public class Server {
         b.append("]}");
     }
 
+    // 지점 수를 센다. 앱은 지점마다 마커를 하나씩 찍으므로 이래야 카드 숫자와 지도가 맞는다.
+    // 한 지점에 기기가 여러 대 등록된 경우가 있어, 대수를 더하면 마커보다 큰 수가 나온다.
     private static int count(Map<String, List<Facilities.Hit>> fac, String key) {
         List<Facilities.Hit> v = fac.get(key);
-        if (v == null) return 0;
-        int n = 0;
-        for (Facilities.Hit h : v) n += h.cnt;
-        return n;
+        return v == null ? 0 : v.size();
     }
 
     private static Map<String, String> query(String raw) {
